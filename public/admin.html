@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quản trị – Thử thách MV</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css">
+<style>
+  .tabs{display:flex;gap:8px;margin:0 0 16px;flex-wrap:wrap}
+  .tab{background:var(--panel);padding:10px 16px;font-weight:600}
+  .tab.on{background:linear-gradient(90deg,var(--accent),var(--accent2));color:#fff}
+  .panel{background:var(--panel);border-radius:var(--radius);padding:16px}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .toolbar .inp{max-width:280px}
+  .mini{width:96px;aspect-ratio:16/9;border-radius:8px;background:#000 center/cover}
+  .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  tr.click{cursor:pointer} tr.click:hover td{background:rgba(255,255,255,.03)}
+  .qedit{background:var(--panel2);border-radius:12px;padding:12px;margin:10px 0}
+  .qedit textarea{width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:46px}
+  .ol{display:flex;gap:8px;align-items:center;margin:6px 0}
+  .ol input[type=text]{flex:1;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  .ol input[type=radio]{width:20px;height:20px;accent-color:var(--ok)}
+  .preview{display:flex;gap:12px;align-items:center}
+  .preview .mini{width:160px;flex:none}
+  .stat{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+  .stat div{background:var(--panel2);border-radius:12px;padding:12px}
+  .stat b{display:block;font-size:24px}
+  @media(max-width:600px){.hide-sm{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><h1>⚙️ <span>Quản trị Thử thách MV</span></h1><p class="sub">Quản lý người chơi, MV và câu hỏi.</p></div>
+    <div class="pills"><a class="btn ghost" href="/" target="_blank" style="text-decoration:none">Mở trang chơi ↗</a><button class="btn ghost" id="logout" hidden>Đăng xuất</button></div>
+  </header>
+  <div id="app"></div>
+</div>
+<div class="overlay" id="overlay"><div class="modal wide" id="modal"></div></div>
+<div class="overlay" id="overlay2" style="z-index:60"><div class="modal" id="modal2" style="width:min(440px,100%)"></div></div>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = iso => iso ? new Date(iso).toLocaleString("vi-VN") : "–";
+const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+function ytId(v){ v = String(v||"").trim(); const m = v.match(/(?:youtu\.be\/|[?&]v=|embed\/|shorts\/|live\/)([\w-]{11})/); return m ? m[1] : (/^[\w-]{11}$/.test(v) ? v : ""); }
+
+let token = sessionStorage.getItem("mvquiz_admin") || "";
+let tab = "players", players = [], mvs = [], search = "";
+
+async function api(url, opt = {}){
+  const r = await fetch(url, { ...opt, headers: { "Content-Type":"application/json", Authorization: "Bearer " + token }, body: opt.body ? JSON.stringify(opt.body) : undefined });
+  if(r.status === 401 && !url.endsWith("/login")){ token = ""; sessionStorage.removeItem("mvquiz_admin"); loginView(); throw new Error("Phiên đăng nhập đã hết."); }
+  const j = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.blob();
+  if(!r.ok) throw new Error(j.error || "Lỗi máy chủ.");
+  return j;
+}
+function openModal(html){ $("#modal").innerHTML = html; $("#overlay").classList.add("show"); }
+function closeModal(){ $("#overlay").classList.remove("show"); }
+function ask(msg, okText = "OK", cancel = false){
+  return new Promise(res => {
+    $("#modal2").innerHTML = `<p class="q" style="font-size:16px">${esc(msg)}</p><div class="row"><span>${cancel ? '<button class="btn ghost" id="a2no">Huỷ</button>' : ""}</span><button class="btn ${cancel ? "danger" : ""}" id="a2ok">${okText}</button></div>`;
+    $("#overlay2").classList.add("show");
+    const done = v => { $("#overlay2").classList.remove("show"); res(v); };
+    $("#a2ok").onclick = () => done(true);
+    if(cancel) $("#a2no").onclick = () => done(false);
+  });
+}
+
+/* ---------- Đăng nhập ---------- */
+function loginView(){
+  $("#logout").hidden = true;
+  $("#app").innerHTML = `<form class="panel" id="lf" style="max-width:400px;margin:40px auto">
+    <h2 style="margin-top:0">Đăng nhập quản trị</h2>
+    <div class="field"><label for="pw">Mật khẩu</label><input type="password" id="pw" autocomplete="current-password" required></div>
+    <p class="err" id="lerr"></p><button class="btn" style="width:100%">Đăng nhập</button></form>`;
+  $("#pw").focus();
+  $("#lf").onsubmit = async e => {
+    e.preventDefault();
+    try { token = (await api("/api/admin/login", { method:"POST", body:{ password: $("#pw").value } })).token; sessionStorage.setItem("mvquiz_admin", token); main(); }
+    catch(err){ $("#lerr").textContent = err.message; }
+  };
+}
+
+/* ---------- Khung chính ---------- */
+async function main(){
+  $("#logout").hidden = false;
+  $("#app").innerHTML = `<div class="tabs"><button class="tab" data-t="players">👥 Người chơi & điểm</button><button class="tab" data-t="mvs">🎬 MV & câu hỏi</button></div><div id="view"></div>`;
+  document.querySelectorAll(".tab").forEach(b => b.onclick = () => { tab = b.dataset.t; show(); });
+  show();
+}
+async function show(){
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
+  try { tab === "players" ? await playersView() : await mvsView(); } catch(e){ if(token) ask(e.message); }
+}
+
+/* ---------- Người chơi ---------- */
+async function playersView(){
+  players = await api("/api/admin/players");
+  const totalAns = players.reduce((s,p) => s + p.answered, 0);
+  const finished = players.filter(p => p.totalMvs && p.mvsDone === p.totalMvs).length;
+  $("#view").innerHTML = `<div class="stat">
+      <div><span class="muted">Người tham gia</span><b>${players.length}</b></div>
+      <div><span class="muted">Hoàn thành tất cả MV</span><b>${finished}</b></div>
+      <div><span class="muted">Tổng câu đã trả lời</span><b>${totalAns}</b></div>
+      <div><span class="muted">Điểm cao nhất</span><b>${players[0]?.score ?? 0}</b></div></div>
+    <div class="panel">
+      <div class="toolbar"><input class="inp" id="q" placeholder="Tìm theo tên hoặc SĐT..." value="${esc(search)}">
+        <button class="btn ghost small" id="refresh">↻ Làm mới</button>
+        <button class="btn ghost small" id="csv">⬇ Xuất Excel (CSV)</button>
+        <button class="btn ghost small" id="backup">💾 Sao lưu dữ liệu</button>
+        <span style="flex:1"></span><button class="btn danger small" id="clearAll">Xoá tất cả người chơi</button></div>
+      <div class="scroll"><table><thead><tr><th class="n">#</th><th>Họ tên</th><th>SĐT</th><th class="n">Điểm</th><th class="n">Câu đã trả lời</th><th class="n">MV xong</th><th class="hide-sm">Hoạt động gần nhất</th><th></th></tr></thead>
+      <tbody id="pt"></tbody></table></div></div>`;
+  const draw = () => {
+    const s = search.toLowerCase();
+    const list = players.map((p,i) => ({...p, rank:i+1})).filter(p => !s || p.name.toLowerCase().includes(s) || p.phone.includes(s));
+    $("#pt").innerHTML = list.length ? list.map(p => `<tr class="click" data-id="${esc(p.id)}">
+      <td class="n">${p.rank}</td><td><b>${esc(p.name)}</b></td><td>${esc(p.phone)}</td>
+      <td class="n"><b>${p.score}</b> / ${p.totalQuestions}</td><td class="n">${p.answered}</td><td class="n">${p.mvsDone}/${p.totalMvs}</td>
+      <td class="hide-sm">${fmt(p.lastAt)}</td><td class="acts"><button class="btn danger small del" data-id="${esc(p.id)}">Xoá</button></td></tr>`).join("")
+      : `<tr><td colspan="8" class="center muted">Chưa có người chơi nào.</td></tr>`;
+    document.querySelectorAll("#pt tr.click").forEach(tr => tr.onclick = e => { if(!e.target.closest(".del")) playerDetail(tr.dataset.id); });
+    document.querySelectorAll("#pt .del").forEach(b => b.onclick = async () => {
+      const p = players.find(x => x.id === b.dataset.id);
+      if(!await ask(`Xoá người chơi "${p.name}" và toàn bộ kết quả?`, "Xoá", true)) return;
+      await api("/api/admin/players/" + p.id, { method:"DELETE" }); show();
+    });
+  };
+  draw();
+  $("#q").oninput = e => { search = e.target.value; draw(); };
+  $("#refresh").onclick = show;
+  $("#csv").onclick = async () => {
+    const blob = await api("/api/admin/players.csv");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "nguoi-choi.csv"; a.click();
+  };
+  $("#backup").onclick = async () => {
+    const blob = new Blob([JSON.stringify(await api("/api/admin/backup"), null, 2)], { type:"application/json" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `mvquiz-backup-${new Date().toLocaleDateString("sv")}.json`; a.click();
+  };
+  $("#clearAll").onclick = async () => {
+    if(!await ask(`Xoá TẤT CẢ ${players.length} người chơi và kết quả? Không thể hoàn tác.`, "Xoá tất cả", true)) return;
+    await api("/api/admin/players", { method:"DELETE" }); show();
+  };
+}
+async function playerDetail(id){
+  const p = await api("/api/admin/players/" + id);
+  openModal(`<h2>${esc(p.name)} · ${esc(p.phone)}</h2>
+    <p class="muted">Điểm <b>${p.score}/${p.totalQuestions}</b> · Hoàn thành ${p.mvsDone}/${p.totalMvs} MV · Tham gia ${fmt(p.createdAt)}</p>
+    ${p.mvs.map((mv,i) => `<h3 style="margin:16px 0 6px;font-size:16px">MV ${i+1}: ${esc(mv.title)} — ${mv.score}/${mv.total}${mv.done ? " ✔" : ""}</h3>
+      <div class="scroll"><table><tr><th>Câu hỏi</th><th>Đã chọn</th><th>Đáp án đúng</th><th></th></tr>
+      ${mv.questions.map(q => `<tr><td>${esc(q.q)}</td><td>${q.chosen == null ? '<span class="muted">chưa trả lời</span>' : esc(q.chosen)}</td><td>${esc(q.right)}</td><td>${q.correct == null ? "" : q.correct ? "✅" : "❌"}</td></tr>`).join("")}
+      </table></div>`).join("")}
+    <div class="row"><span></span><button class="btn" id="cl">Đóng</button></div>`);
+  $("#cl").onclick = closeModal;
+}
+
+/* ---------- MV & câu hỏi ---------- */
+async function mvsView(){
+  mvs = await api("/api/admin/mvs");
+  $("#view").innerHTML = `<div class="panel">
+    <div class="toolbar"><button class="btn" id="addMv">+ Thêm MV</button><span class="muted">Thứ tự dưới đây là thứ tự hiển thị cho người chơi (người chơi làm MV nào trước cũng được). MV chưa có câu hỏi sẽ không hiện cho người chơi.</span></div>
+    <div class="scroll"><table><thead><tr><th class="n">#</th><th>Ảnh</th><th>Tên MV</th><th class="n">Số câu</th><th></th></tr></thead><tbody>
+    ${mvs.length ? mvs.map((mv,i) => `<tr><td class="n">${i+1}</td><td><div class="mini" style="background-image:url('${thumb(esc(mv.youtubeId))}')"></div></td>
+      <td><b>${esc(mv.title)}</b><br><a class="muted" href="https://www.youtube.com/watch?v=${esc(mv.youtubeId)}" target="_blank" rel="noopener">youtu.be/${esc(mv.youtubeId)}</a></td>
+      <td class="n">${mv.questions.length || '<span style="color:#fca5a5">0</span>'}</td>
+      <td><div class="acts"><button class="btn ghost small" data-mv="up" data-id="${mv.id}" ${i ? "" : "disabled"} aria-label="Lên">↑</button>
+        <button class="btn ghost small" data-mv="down" data-id="${mv.id}" ${i < mvs.length-1 ? "" : "disabled"} aria-label="Xuống">↓</button>
+        <button class="btn ghost small" data-edit="${mv.id}">Sửa</button><button class="btn danger small" data-del="${mv.id}">Xoá</button></div></td></tr>`).join("")
+      : `<tr><td colspan="5" class="center muted">Chưa có MV nào. Bấm "+ Thêm MV".</td></tr>`}
+    </tbody></table></div></div>`;
+  $("#addMv").onclick = () => editMv(null);
+  document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editMv(mvs.find(m => m.id === b.dataset.edit)));
+  document.querySelectorAll("[data-mv]").forEach(b => b.onclick = async () => { await api(`/api/admin/mvs/${b.dataset.id}/move`, { method:"POST", body:{ dir:b.dataset.mv } }); show(); });
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    const mv = mvs.find(m => m.id === b.dataset.del);
+    if(!await ask(`Xoá MV "${mv.title}"? Điểm người chơi đã đạt ở MV này cũng bị xoá.`, "Xoá", true)) return;
+    await api("/api/admin/mvs/" + mv.id, { method:"DELETE" }); show();
+  });
+}
+
+function qBlock(q, k){
+  const opts = [...q.options]; while(opts.length < 4) opts.push("");
+  const name = "a" + Math.random().toString(36).slice(2);
+  return `<div class="qedit" data-qid="${esc(q.id || "")}">
+    <div class="row" style="margin:0 0 6px"><b class="qn">Câu ${k+1}</b><span class="acts"><button class="btn ghost small addOpt">+ Đáp án</button><button class="btn danger small delQ">Xoá câu</button></span></div>
+    <textarea placeholder="Nội dung câu hỏi">${esc(q.q)}</textarea>
+    <div class="ops">${opts.map((o,j) => optLine(name, j, o, j === q.answer)).join("")}</div></div>`;
+}
+const optLine = (name, j, o, on) => `<label class="ol"><input type="radio" name="${name}" ${on ? "checked" : ""} title="Đáp án đúng"><input type="text" value="${esc(o)}" placeholder="Đáp án ${String.fromCharCode(65+j)}"></label>`;
+
+function editMv(mv){
+  const data = mv || { title:"", youtube:"", questions:[{ q:"", options:["","","",""], answer:0 }] };
+  openModal(`<h2>${mv ? "Sửa MV" : "Thêm MV mới"}</h2>
+    <div class="field"><label for="fYt">Link YouTube</label><input id="fYt" value="${esc(data.youtube ? "https://www.youtube.com/watch?v=" + data.youtube : "")}" placeholder="https://www.youtube.com/watch?v=..."></div>
+    <div class="preview"><div class="mini" id="pv"></div><div style="flex:1">
+      <div class="field" style="margin-top:0"><label for="fTitle">Tên MV</label><input id="fTitle" value="${esc(data.title)}" maxlength="150"></div>
+      <button class="btn ghost small" id="getTitle">Lấy tên từ YouTube</button></div></div>
+    <h3 style="margin:18px 0 0;font-size:16px">Câu hỏi <span class="muted">(chọn ● ở đáp án đúng)</span></h3>
+    <div id="ql">${data.questions.map(qBlock).join("")}</div>
+    <button class="btn ghost small" id="addQ">+ Thêm câu hỏi</button>
+    ${mv ? `<p class="muted">Lưu ý: sửa đáp án đúng sẽ không chấm lại các câu người chơi đã trả lời. Thêm câu mới thì người chơi đã xong MV này sẽ phải trả lời thêm câu đó.</p>` : ""}
+    <p class="err" id="ferr"></p>
+    <div class="row"><button class="btn ghost" id="cancel">Huỷ</button><button class="btn" id="saveMv">💾 Lưu MV</button></div>`);
+  const pv = () => { const id = ytId($("#fYt").value); $("#pv").style.backgroundImage = id ? `url('${thumb(id)}')` : "none"; };
+  pv(); $("#fYt").oninput = pv;
+  const renumber = () => document.querySelectorAll(".qedit .qn").forEach((el,i) => el.textContent = "Câu " + (i+1));
+  const bind = () => {
+    document.querySelectorAll(".delQ").forEach(b => b.onclick = () => { b.closest(".qedit").remove(); renumber(); });
+    document.querySelectorAll(".addOpt").forEach(b => b.onclick = () => {
+      const box = b.closest(".qedit").querySelector(".ops"), n = box.children.length;
+      if(n >= 6) return;
+      box.insertAdjacentHTML("beforeend", optLine(box.querySelector("input[type=radio]").name, n, "", false));
+    });
+  };
+  bind();
+  $("#addQ").onclick = () => { $("#ql").insertAdjacentHTML("beforeend", qBlock({ q:"", options:["","","",""], answer:0 }, document.querySelectorAll(".qedit").length)); bind(); };
+  $("#getTitle").onclick = async () => {
+    try { const r = await api("/api/admin/yt-title?url=" + encodeURIComponent($("#fYt").value)); $("#fTitle").value = r.title; $("#ferr").textContent = ""; }
+    catch(e){ $("#ferr").textContent = e.message; }
+  };
+  $("#cancel").onclick = closeModal;
+  $("#saveMv").onclick = async () => {
+    // Bỏ đáp án trống, giữ đúng vị trí đáp án được chọn
+    const questions = [...document.querySelectorAll(".qedit")].map(el => {
+      const lines = [...el.querySelectorAll(".ol")].map(l => ({ t: l.querySelector("input[type=text]").value.trim(), on: l.querySelector("input[type=radio]").checked })).filter(x => x.t);
+      return { id: el.dataset.qid || undefined, q: el.querySelector("textarea").value, options: lines.map(x => x.t), answer: lines.findIndex(x => x.on) };
+    });
+    const body = { title: $("#fTitle").value, youtube: $("#fYt").value, questions };
+    try {
+      await api(mv ? "/api/admin/mvs/" + mv.id : "/api/admin/mvs", { method: mv ? "PUT" : "POST", body });
+      closeModal(); tab = "mvs"; show();
+    } catch(e){ $("#ferr").textContent = e.message; }
+  };
+}
+
+$("#logout").onclick = () => { token = ""; sessionStorage.removeItem("mvquiz_admin"); loginView(); };
+token ? main() : loginView();
+}
+</script>
+</body>
+</html>

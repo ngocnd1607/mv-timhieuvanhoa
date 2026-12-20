@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Game: Bạn đã xem MV nào?</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>🎵 <span>Thử thách MV</span></h1>
+      <p class="sub" id="hello">Bạn đã xem MV nào thì bấm vào MV đó để trả lời câu hỏi.</p>
+    </div>
+    <div class="pills" id="pills" hidden>
+      <div class="pill">Điểm: <b id="score">0</b> / <span id="maxScore">0</span></div>
+      <div class="pill">MV hoàn thành: <b id="done">0</b> / <span id="totalMv">0</span></div>
+      <button class="btn ghost" id="logoutBtn">Đổi người chơi</button>
+    </div>
+  </header>
+  <div class="grid" id="grid"></div>
+  <p class="muted center" id="empty" hidden>Chưa có MV nào. Vui lòng quay lại sau.</p>
+</div>
+
+<div class="overlay" id="overlay"><div class="modal" id="modal"></div></div>
+<div class="overlay" id="overlay2" style="z-index:60"><div class="modal" id="modal2" style="width:min(440px,100%)"></div></div>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const PID_KEY = "mvquiz_pid";
+let pid = null, state = null;
+try { pid = localStorage.getItem(PID_KEY); } catch {}
+
+async function api(url, body){
+  const r = await fetch(url, body ? { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw Object.assign(new Error(j.error || "Lỗi kết nối máy chủ."), { status:r.status });
+  return j;
+}
+const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+
+function openModal(html){ $("#modal").innerHTML = html; $("#overlay").classList.add("show"); }
+function closeModal(){ $("#overlay").classList.remove("show"); $("#modal").innerHTML = ""; }
+function ask(msg, okText = "OK", cancel = false){
+  return new Promise(res => {
+    $("#modal2").innerHTML = `<p class="q" style="font-size:16px">${esc(msg)}</p><div class="row"><span>${cancel ? '<button class="btn ghost" id="a2no">Huỷ</button>' : ""}</span><button class="btn" id="a2ok">${okText}</button></div>`;
+    $("#overlay2").classList.add("show");
+    const done = v => { $("#overlay2").classList.remove("show"); res(v); };
+    $("#a2ok").onclick = () => done(true);
+    if(cancel) $("#a2no").onclick = () => done(false);
+    $("#a2ok").focus();
+  });
+}
+
+/* ---------- Đăng ký ---------- */
+function askName(){
+  openModal(`<h2>👋 Chào mừng bạn!</h2>
+    <p class="muted">Xem MV và trả lời câu hỏi trắc nghiệm. Bạn đã xem MV nào thì bấm vào MV đó, làm theo thứ tự nào cũng được. Mỗi câu đúng được 1 điểm.</p>
+    <form id="regForm">
+      <div class="field"><label for="nameIn">Họ và tên</label><input id="nameIn" maxlength="60" autocomplete="name" required></div>
+      <div class="field"><label for="phoneIn">Số điện thoại (dùng để chơi tiếp trên máy khác)</label><input id="phoneIn" inputmode="tel" autocomplete="tel" maxlength="15" required></div>
+      <p class="err" id="regErr"></p>
+      <div class="row"><span></span><button class="btn" type="submit">Bắt đầu chơi ▶</button></div>
+    </form>`);
+  $("#nameIn").focus();
+  $("#regForm").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const p = await api("/api/players", { name: $("#nameIn").value, phone: $("#phoneIn").value });
+      pid = p.id; try { localStorage.setItem(PID_KEY, pid); } catch {}
+      closeModal(); await load();
+    } catch(err){ $("#regErr").textContent = err.message; }
+  };
+}
+
+/* ---------- Màn hình chính ---------- */
+async function load(){
+  try { state = await api("/api/state?pid=" + encodeURIComponent(pid)); }
+  catch(e){
+    if(e.status === 404){ pid = null; try { localStorage.removeItem(PID_KEY); } catch {} return askName(); }
+    return ask(e.message);
+  }
+  render();
+}
+
+function render(){
+  const { player, mvs } = state;
+  $("#pills").hidden = false;
+  $("#hello").textContent = `Xin chào ${player.name}! Bạn đã xem MV nào thì bấm vào MV đó để trả lời.`;
+  $("#score").textContent = player.score;
+  $("#maxScore").textContent = player.totalQuestions;
+  $("#done").textContent = player.mvsDone;
+  $("#totalMv").textContent = mvs.length;
+  $("#empty").hidden = mvs.length > 0;
+  $("#grid").innerHTML = mvs.map((mv, i) => {
+    const cls = mv.done ? "done" : mv.answered ? "current" : "";
+    const badge = mv.done ? `✔ ${mv.score}/${mv.total}` : mv.answered ? `Đang làm ${mv.answered}/${mv.total}` : `${mv.total} câu`;
+    const info = mv.done ? "Đã hoàn thành" : mv.answered ? "Bấm để làm tiếp" : "Bấm để trả lời";
+    return `<button class="card ${cls}" data-i="${i}" aria-label="MV ${i+1}: ${esc(mv.title)} – ${info}">
+      <div class="thumb" style="background-image:url('${thumb(esc(mv.youtubeId))}')"></div>
+      <div class="num">${i+1}</div><div class="badge">${badge}</div>
+      <div class="meta"><div class="title">${esc(mv.title)}</div><div class="info">${info}</div></div>
+    </button>`;
+  }).join("");
+  $("#grid").querySelectorAll(".card").forEach(c => c.onclick = () => clickMv(+c.dataset.i));
+}
+
+function clickMv(i){
+  const mv = state.mvs[i];
+  if(mv.done) return ask(`Bạn đã hoàn thành "${mv.title}" với ${mv.score}/${mv.total} điểm. Mỗi MV chỉ được trả lời một lần.`);
+  playMv(mv, i);
+}
+
+/* ---------- Trả lời câu hỏi ---------- */
+async function playMv(mv, i){
+  let showVideo = false;
+  const step = async () => {
+    let q;
+    try { q = await api(`/api/question?pid=${encodeURIComponent(pid)}&mvId=${encodeURIComponent(mv.id)}`); }
+    catch(e){ closeModal(); await ask(e.message); return load(); }
+    openModal(`<h2>MV ${i+1}: ${esc(mv.title)}</h2>
+      <div class="row" style="margin:6px 0 0"><span class="muted">Câu ${q.index+1} / ${q.total} · Điểm MV này: ${q.score}</span>
+        <button class="btn ghost small" id="vidBtn">${showVideo ? "Ẩn video" : "▶ Xem lại MV"}</button></div>
+      <div id="vidBox">${showVideo ? embed(mv.youtubeId) : ""}</div>
+      <div class="progress"><i style="width:${q.index / q.total * 100}%"></i></div>
+      <p class="q">${esc(q.q)}</p>
+      <div class="opts">${q.options.map((o,k) => `<button class="opt" data-k="${k}">${String.fromCharCode(65+k)}. ${esc(o)}</button>`).join("")}</div>
+      <div class="row"><button class="btn ghost" id="pauseBtn">Tạm dừng</button>
+        <button class="btn" id="nextBtn" disabled>${q.index === q.total - 1 ? "Xem kết quả" : "Câu tiếp →"}</button></div>
+      <p class="muted">Câu trả lời được lưu ngay, không thể sửa. Tạm dừng để sang MV khác, lần sau quay lại sẽ làm tiếp từ câu đang dở.</p>`);
+    $("#vidBtn").onclick = () => { showVideo = !showVideo; $("#vidBox").innerHTML = showVideo ? embed(mv.youtubeId) : ""; $("#vidBtn").textContent = showVideo ? "Ẩn video" : "▶ Xem lại MV"; };
+    $("#pauseBtn").onclick = () => { closeModal(); load(); };
+    let result = null;
+    document.querySelectorAll(".opt").forEach(b => b.onclick = async () => {
+      const k = +b.dataset.k;
+      document.querySelectorAll(".opt").forEach(x => x.disabled = true);
+      try { result = await api("/api/answer", { pid, mvId: mv.id, questionId: q.questionId, choice: k }); }
+      catch(e){ closeModal(); await ask(e.message); return load(); }
+      document.querySelectorAll(".opt").forEach(x => {
+        if(+x.dataset.k === result.answer) x.classList.add("correct");
+        else if(+x.dataset.k === k) x.classList.add("wrong");
+      });
+      $("#nextBtn").disabled = false; $("#nextBtn").focus();
+    });
+    $("#nextBtn").onclick = () => result.mvDone ? finishMv(result) : step();
+  };
+  const finishMv = async r => {
+    await load();
+    // Gợi ý MV chưa xong kế tiếp (sau MV vừa làm, nếu hết thì quay lại đầu danh sách)
+    const left = state.mvs.map((m, k) => k).filter(k => !state.mvs[k].done);
+    const next = left.length ? (left.find(k => k > i) ?? left[0]) : -1;
+    openModal(`<h2 class="center">MV ${i+1}: ${esc(mv.title)}</h2>
+      <div class="big">${r.mvScore} / ${r.total}</div>
+      <p class="center muted">${r.mvScore === r.total ? "Xuất sắc! Bạn là fan cứng 🔥" : r.mvScore >= r.total/2 ? "Tốt lắm! 👏" : "Cố lên ở MV tiếp theo nhé 😉"}</p>
+      ${next < 0 ? `<p class="center"><b>🎉 Bạn đã hoàn thành tất cả MV với tổng ${state.player.score}/${state.player.totalQuestions} điểm!</b></p>` : ""}
+      <div class="row"><button class="btn ghost" id="backBtn">Về danh sách</button>
+      ${next >= 0 ? `<button class="btn" id="goNext">MV số ${next+1} →</button>` : ""}</div>`);
+    $("#backBtn").onclick = closeModal;
+    if(next >= 0) $("#goNext").onclick = () => playMv(state.mvs[next], next);
+  };
+  step();
+}
+const embed = id => `<iframe class="video" src="https://www.youtube-nocookie.com/embed/${esc(id)}?rel=0" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Video MV"></iframe>`;
+
+$("#logoutBtn").onclick = async () => {
+  if(!await ask("Đổi người chơi? Kết quả của bạn vẫn được lưu, nhập lại số điện thoại để chơi tiếp.", "Đồng ý", true)) return;
+  pid = null; try { localStorage.removeItem(PID_KEY); } catch {}
+  $("#grid").innerHTML = ""; $("#pills").hidden = true; askName();
+};
+
+if(pid) load(); else askName();
+}
+</script>
+</body>
+</html>
